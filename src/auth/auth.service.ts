@@ -135,7 +135,14 @@ export class AuthService {
       await this.sendEmail(
         email,
         'Verify Your Serene Flow Account',
-        `<h2>Welcome to Serene Flow, ${dto.name}!</h2><p>Your verification code is: <strong>${verificationCode}</strong></p>`,
+        `<div style="font-family:sans-serif;max-width:480px;margin:0 auto;color:#1a1a2e">
+<h2 style="color:#5C3A9F">Welcome to Serene Flow, ${dto.name}!</h2>
+<p>Your email verification code is:</p>
+<p style="font-size:28px;font-weight:bold;letter-spacing:4px;color:#5C3A9F">${verificationCode}</p>
+<p>Enter this code in the app to activate your account. It expires in 24 hours.</p>
+<hr style="border:none;border-top:1px solid #eee;margin:24px 0"/>
+<p style="font-size:11px;color:#999">This email was sent because you created a Serene Flow account. If you did not sign up, you can safely ignore this email. Serene Flow sends only transactional emails (account security codes). To delete your account and stop all emails, sign in and go to Profile → Delete Account, or email <a href="mailto:sereneflow27@gmail.com">sereneflow27@gmail.com</a>.</p>
+</div>`,
       );
     } catch (e: any) {
       this.logger.warn(`Could not send verification email to ${email}: ${e.message}`);
@@ -271,7 +278,14 @@ export class AuthService {
       await this.sendEmail(
         email,
         'Serene Flow - Reset Your Password',
-        `<h2>Password Reset Request</h2><p>Your 6-digit password reset code is: <strong>${resetCode}</strong></p><p>This code expires in 1 hour.</p>`,
+        `<div style="font-family:sans-serif;max-width:480px;margin:0 auto;color:#1a1a2e">
+<h2 style="color:#5C3A9F">Password Reset Request</h2>
+<p>Your 6-digit password reset code is:</p>
+<p style="font-size:28px;font-weight:bold;letter-spacing:4px;color:#5C3A9F">${resetCode}</p>
+<p>This code expires in <strong>1 hour</strong>. If you did not request a password reset, you can safely ignore this email — your password has not been changed.</p>
+<hr style="border:none;border-top:1px solid #eee;margin:24px 0"/>
+<p style="font-size:11px;color:#999">Serene Flow sends only transactional account security emails. To delete your account and stop all emails, sign in and go to Profile → Delete Account, or email <a href="mailto:sereneflow27@gmail.com">sereneflow27@gmail.com</a>.</p>
+</div>`,
       );
     } catch (e: any) {
       this.logger.error(`Could not send password reset email to ${email}: ${e.message}`);
@@ -421,7 +435,13 @@ export class AuthService {
     await this.sendEmail(
       email,
       'Resent Email Verification Code - Serene Flow',
-      `<p>Your new verification code is: <strong>${verificationCode}</strong></p>`,
+      `<div style="font-family:sans-serif;max-width:480px;margin:0 auto;color:#1a1a2e">
+<h2 style="color:#5C3A9F">Your new verification code</h2>
+<p style="font-size:28px;font-weight:bold;letter-spacing:4px;color:#5C3A9F">${verificationCode}</p>
+<p>Enter this code in the Serene Flow app to verify your email address.</p>
+<hr style="border:none;border-top:1px solid #eee;margin:24px 0"/>
+<p style="font-size:11px;color:#999">Serene Flow sends only transactional account security emails. To delete your account and stop all emails, sign in and go to Profile → Delete Account, or email <a href="mailto:sereneflow27@gmail.com">sereneflow27@gmail.com</a>.</p>
+</div>`,
     );
 
     return { message: 'Verification email resent successfully' };

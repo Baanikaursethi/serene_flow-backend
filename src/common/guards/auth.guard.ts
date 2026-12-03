@@ -15,6 +15,20 @@ export class FirebaseAuthGuard implements CanActivate {
     private configService: ConfigService,
   ) {}
 
+  /** Check if the token's jti has been added to the revokedTokens denylist (server-side logout). */
+  private async isRevoked(jti: string | undefined): Promise<boolean> {
+    if (!jti) return false;
+    const firestore = this.firebaseService.firestore;
+    if (!firestore) return false;
+    try {
+      const doc = await firestore.collection('revokedTokens').doc(jti).get();
+      return doc.exists;
+    } catch {
+      // Fail open: a Firestore read failure should not block all requests
+      return false;
+    }
+  }
+
   async canActivate(context: ExecutionContext): Promise<boolean> {
     const request = context.switchToHttp().getRequest();
     const authHeader = request.headers.authorization;
@@ -37,7 +51,7 @@ export class FirebaseAuthGuard implements CanActivate {
           uid: decodedToken.uid,
           email: decodedToken.email || '',
           name: decodedToken.name || decodedToken.email?.split('@')[0],
-          avatar: decodedToken.picture || null,
+          avatar: null,
           role: (decodedToken.email || '').toLowerCase() === ceoEmail ? 'ceo' : 'user',
           isVerified: decodedToken.email_verified ?? true,
         };
@@ -60,24 +74,31 @@ export class FirebaseAuthGuard implements CanActivate {
       }
       const decoded: any = jwt.verify(token, secret);
       const ceoEmail = (this.configService.get<string>('CEO_EMAIL') || 'sereneflow27@gmail.com').toLowerCase();
-      
+
+      // Check the server-side revocation denylist (populated by logout).
+      // This prevents a stolen token from being used after the user logs out.
+      if (await this.isRevoked(decoded.jti)) {
+        throw new UnauthorizedException('Token has been revoked. Please sign in again.');
+      }
+
       request.user = {
         uid: decoded.uid || decoded.sub,
         email: decoded.email,
         name: decoded.name || decoded.email?.split('@')[0],
-        // Avatar is deliberately NOT stored in the JWT (it can be a large
-        // base64 image which would exceed HTTP/2 header limits). It is
-        // fetched from Firestore by the profile/spaces services on demand.
+        // Avatar is NOT stored in the JWT (large base64 would exceed HTTP/2 limits).
+        // Fetched from Firestore on demand by profile/spaces services.
         avatar: null,
         role: (decoded.email || '').toLowerCase() === ceoEmail ? 'ceo' : 'user',
         isVerified: decoded.isVerified ?? true,
+        // Expose jti so the logout handler can revoke this specific token.
+        jti: decoded.jti,
       };
       if (request.user.isVerified === false) {
         throw new UnauthorizedException('Email verification is required before using this account.');
       }
       return true;
     } catch (e) {
-      // Re-throw UnauthorizedException directly (e.g. isVerified check above or missing JWT_SECRET).
+      // Re-throw UnauthorizedException directly (e.g. revocation check, isVerified, missing secret).
       // Only wrap unknown errors as "Invalid or expired".
       if (e instanceof UnauthorizedException) throw e;
       throw new UnauthorizedException('Invalid or expired authentication token');

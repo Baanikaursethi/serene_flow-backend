@@ -65,7 +65,26 @@ export class AuthService {
     if (!secret) {
       throw new Error('JWT_SECRET environment variable is not set. Cannot issue tokens.');
     }
-    return jwt.sign(payload, secret, { expiresIn: '7d' });
+    // Add a unique jti (JWT ID) so the token can be revoked on logout
+    // by adding its jti to the Firestore revokedTokens collection.
+    const jti = Date.now().toString(36) + Math.random().toString(36).substring(2, 8);
+    // 24-hour TTL — short enough to limit stolen-token exposure without
+    // requiring frequent re-authentication for active users.
+    return jwt.sign({ ...payload as object, jti }, secret, { expiresIn: '24h' });
+  }
+
+  /** Check if a token has been explicitly revoked (server-side logout). */
+  async isTokenRevoked(jti: string): Promise<boolean> {
+    if (!jti) return false;
+    const firestore = this.firebaseService.firestore;
+    if (!firestore) return false;
+    try {
+      const doc = await firestore.collection('revokedTokens').doc(jti).get();
+      return doc.exists;
+    } catch {
+      // If Firestore check fails, fail open (don't block all logins)
+      return false;
+    }
   }
 
   async signup(dto: SignupDto) {
@@ -242,6 +261,24 @@ export class AuthService {
   }
 
   async logout(userPayload: any) {
+    const firestore = this.firebaseService.firestore;
+    // Revoke the token by writing its jti to the denylist.
+    // The auth guard checks this on every request.
+    const jti = userPayload?.jti;
+    if (jti && firestore) {
+      try {
+        const expiresAt = new Date(Date.now() + 25 * 60 * 60 * 1000).toISOString(); // 25h (1h past token TTL)
+        await firestore.collection('revokedTokens').doc(jti).set({
+          jti,
+          userEmail: userPayload.email || null,
+          revokedAt: new Date().toISOString(),
+          // Store expiry so a Firestore TTL policy can auto-delete stale entries
+          expiresAt,
+        });
+      } catch (err: any) {
+        this.logger.warn(`Could not revoke token jti=${jti}: ${err.message}`);
+      }
+    }
     return { message: 'Logged out successfully' };
   }
 

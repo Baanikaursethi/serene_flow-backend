@@ -1,0 +1,117 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // =========================================================
+    // HELPER FUNCTIONS
+    // =========================================================
+    function signedIn() {
+      return request.auth != null;
+    }
+    function isCEO() {
+      return signedIn()
+        && request.auth.token.email == "sereneflow27@gmail.com";
+    }
+    function isOwnerByUid(uid) {
+      return signedIn() && request.auth.uid == uid;
+    }
+    function isOwnerByEmail(email) {
+      return signedIn() && request.auth.token.email == email;
+    }
+
+    // =========================================================
+    // USERS
+    // Document ID = user email (lowercase)
+    // =========================================================
+    match /users/{userId} {
+      // Any signed-in user can read a public profile (name, avatar, role).
+      // The backend strips sensitive fields (password, codes) before returning.
+      allow read: if signedIn();
+      // A user can only create/update their own document.
+      allow create: if isOwnerByEmail(userId);
+      allow update: if isOwnerByEmail(userId) || isCEO();
+      allow delete: if isCEO();
+    }
+
+    // =========================================================
+    // SPACES / POSTS
+    // =========================================================
+    match /posts/{postId} {
+      allow read: if signedIn();
+      allow create: if signedIn()
+        && request.resource.data.authorUid == request.auth.uid;
+      allow update: if signedIn()
+        && (
+          resource.data.authorUid == request.auth.uid
+          || (
+            // Other users may only update reactions/replies fields
+            request.resource.data.authorUid == resource.data.authorUid
+            && request.resource.data.diff(resource.data).affectedKeys()
+                .hasOnly(['reactions', 'reactionUsers', 'replies'])
+          )
+          || isCEO()
+        );
+      allow delete: if signedIn()
+        && (resource.data.authorUid == request.auth.uid || isCEO());
+    }
+
+    // =========================================================
+    // MOODS — private per-user, keyed by userEmail
+    // =========================================================
+    match /moods/{moodId} {
+      allow read, create: if signedIn()
+        && (
+          // Create: the new doc must belong to the caller
+          (request.resource.data.userId == request.auth.uid
+           || request.resource.data.userEmail == request.auth.token.email)
+        );
+      allow read: if signedIn()
+        && (
+          resource.data.userId == request.auth.uid
+          || resource.data.userEmail == request.auth.token.email
+        );
+      allow update, delete: if signedIn()
+        && (
+          resource.data.userId == request.auth.uid
+          || resource.data.userEmail == request.auth.token.email
+        );
+    }
+
+    // =========================================================
+    // JOURNALS — strictly private, never readable by others
+    // =========================================================
+    match /journals/{journalId} {
+      allow read, create: if signedIn()
+        && (
+          request.resource.data.userId == request.auth.uid
+          || request.resource.data.userEmail == request.auth.token.email
+        );
+      allow read, update, delete: if signedIn()
+        && (
+          resource.data.userId == request.auth.uid
+          || resource.data.userEmail == request.auth.token.email
+        );
+    }
+
+    // =========================================================
+    // REVOKED TOKENS — server writes only; clients cannot read
+    // =========================================================
+    match /revokedTokens/{jti} {
+      allow read, write: if false; // Admin SDK only
+    }
+
+    // =========================================================
+    // DELETED ACCOUNTS LOG — admin/server only
+    // =========================================================
+    match /deletedAccounts/{id} {
+      allow read, write: if false;
+    }
+
+    // =========================================================
+    // DENY EVERYTHING ELSE BY DEFAULT
+    // =========================================================
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

@@ -31,8 +31,19 @@ function makeContext(token?: string): ExecutionContext {
   } as unknown as ExecutionContext;
 }
 
-function makeGuard(jwtSecret: string | undefined = TEST_SECRET) {
-  const firebase = { auth: null }; // no Firebase Auth — use JWT-only path
+function makeGuard(jwtSecret: string | undefined = TEST_SECRET, revokedJtis: string[] = []) {
+  const firebase = {
+    auth: null,
+    // Simulate Firestore denylist: isRevoked returns true if jti is in revokedJtis
+    firestore: {
+      collection: (name: string) => ({
+        doc: (jti: string) => ({
+          get: async () => ({ exists: revokedJtis.includes(jti) }),
+          set: async () => {},
+        }),
+      }),
+    },
+  };
   const config = { get: jest.fn((key: string) => {
     if (key === 'JWT_SECRET') return jwtSecret;
     if (key === 'CEO_EMAIL') return CEO_EMAIL;
@@ -138,5 +149,34 @@ describe('FirebaseAuthGuard — JWT path', () => {
     const userReq: any = userCtx.switchToHttp().getRequest();
     expect(ceoReq.user.role).toBe('ceo');
     expect(userReq.user.role).toBe('user');
+  });
+
+  it('rejects a revoked token (jti in denylist)', async () => {
+    const revokedJti = 'revoked-jti-abc123';
+    const token = makeToken({ uid: 'u7', email: 'user@test.com', isVerified: true, jti: revokedJti });
+    const ctx = makeContext(token);
+    const guard = makeGuard(TEST_SECRET, [revokedJti]);
+
+    await expect(guard.canActivate(ctx)).rejects.toThrow(
+      'Token has been revoked. Please sign in again.',
+    );
+  });
+
+  it('accepts a token whose jti is NOT in the denylist', async () => {
+    const token = makeToken({ uid: 'u8', email: 'user@test.com', isVerified: true, jti: 'fresh-jti-xyz789' });
+    const ctx = makeContext(token);
+    const guard = makeGuard(TEST_SECRET, ['some-other-jti']);  // different jti in denylist
+
+    const result = await guard.canActivate(ctx);
+    expect(result).toBe(true);
+  });
+
+  it('token without jti is still accepted (pre-revocation tokens)', async () => {
+    const token = makeToken({ uid: 'u9', email: 'user@test.com', isVerified: true }); // no jti
+    const ctx = makeContext(token);
+    const guard = makeGuard();
+
+    const result = await guard.canActivate(ctx);
+    expect(result).toBe(true);
   });
 });

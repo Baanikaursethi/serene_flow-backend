@@ -65,7 +65,10 @@ export class FirebaseAuthGuard implements CanActivate {
         uid: decoded.uid || decoded.sub,
         email: decoded.email,
         name: decoded.name || decoded.email?.split('@')[0],
-        avatar: decoded.avatar || null,
+        // Avatar is deliberately NOT stored in the JWT (it can be a large
+        // base64 image which would exceed HTTP/2 header limits). It is
+        // fetched from Firestore by the profile/spaces services on demand.
+        avatar: null,
         role: (decoded.email || '').toLowerCase() === ceoEmail ? 'ceo' : 'user',
         isVerified: decoded.isVerified ?? true,
       };

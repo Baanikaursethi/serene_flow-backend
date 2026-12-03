@@ -221,7 +221,6 @@ export class AuthService {
       uid: user.uid,
       email: user.email,
       name: user.name,
-      avatar: user.avatar || null,
       role,
       isVerified: user.isVerified,
     });
@@ -381,7 +380,6 @@ export class AuthService {
       uid: user.uid,
       email: user.email,
       name: user.name,
-      avatar: user.avatar || null,
       role: user.role,
       isVerified: true,
     });

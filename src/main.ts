@@ -2,6 +2,7 @@ import { NestFactory } from '@nestjs/core';
 import { AppModule } from './app.module';
 import { ValidationPipe, Logger } from '@nestjs/common';
 import { setupSwagger } from './swagger';
+import { RequestLoggingInterceptor } from './common/interceptors/request-logging.interceptor';
 
 async function bootstrap() {
   const logger = new Logger('Bootstrap');
@@ -38,6 +39,10 @@ async function bootstrap() {
       forbidNonWhitelisted: true,
     }),
   );
+
+  // Structured request logging — writes one line per request with latency,
+  // status code, and path. Cloud Logging picks these up automatically.
+  app.useGlobalInterceptors(new RequestLoggingInterceptor());
 
   setupSwagger(app);
 

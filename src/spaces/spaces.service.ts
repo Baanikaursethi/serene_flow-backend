@@ -29,6 +29,56 @@ export class SpacesService {
     return emailMatch || uidMatch;
   }
 
+  /**
+   * Fetch all unique non-anonymous author profiles in a single batch.
+   * Returns a Map<normalizedEmail, {name, avatar, role}> for O(1) lookup
+   * in decoratePost/decorateReply, eliminating the N+1 Firestore read pattern.
+   *
+   * Base64 avatars (data: URIs) are stripped from list responses — they are
+   * 50-200KB each and would bloat the Spaces list response to hundreds of KB.
+   * Only Storage URLs (https://) are included. This is safe because the
+   * profile screen fetches the full avatar separately via GET /users/me.
+   */
+  private async batchFetchAuthors(
+    emails: string[],
+  ): Promise<Map<string, { name: string | null; avatar: string | null; role: string }>> {
+    const result = new Map<string, { name: string | null; avatar: string | null; role: string }>();
+    const unique = [...new Set(emails.filter(Boolean).map((e) => e.toLowerCase()))];
+    if (unique.length === 0) return result;
+
+    const firestore = this.firebaseService.firestore;
+    if (firestore) {
+      // Firestore getAll() fetches multiple documents in one RPC — no loop
+      const docRefs = unique.map((e) => firestore.collection('users').doc(e));
+      const docs = await firestore.getAll(...docRefs);
+      for (const doc of docs) {
+        const data = doc.exists ? doc.data() : null;
+        const email = doc.id;
+        const rawAvatar: string | null = data?.avatar || null;
+        // Strip base64 avatars — only pass through real Storage CDN URLs.
+        const avatar = rawAvatar && rawAvatar.startsWith('https://') ? rawAvatar : null;
+        result.set(email, {
+          name: data?.name || email.split('@')[0],
+          avatar,
+          role: data?.role || 'user',
+        });
+      }
+    } else {
+      const usersMap = this.firebaseService.getCollection('users');
+      for (const email of unique) {
+        const user = usersMap.get(email);
+        const rawAvatar: string | null = user?.avatar || null;
+        const avatar = rawAvatar && rawAvatar.startsWith('https://') ? rawAvatar : null;
+        result.set(email, {
+          name: user?.name || email.split('@')[0],
+          avatar,
+          role: user?.role || 'user',
+        });
+      }
+    }
+    return result;
+  }
+
   private async findPublicAuthor(email?: string) {
     if (!email) return { name: null, avatar: null, role: 'user' };
     const normalized = email.toLowerCase();
@@ -62,7 +112,12 @@ export class SpacesService {
     return this.firebaseService.getCollection('users').get(email) || null;
   }
 
-  private async decorateReply(reply: any, userPayload: any) {
+  private decorateReplySync(
+    reply: any,
+    userPayload: any,
+    authorCache: Map<string, { name: string | null; avatar: string | null; role: string }>,
+    includeAvatars: boolean = true,
+  ) {
     const anonymous = !!reply.anonymous;
     if (anonymous) {
       return {
@@ -77,26 +132,36 @@ export class SpacesService {
         edited: reply.edited,
       };
     }
-
-    const author = await this.findPublicAuthor(reply.authorEmail);
+    const author = authorCache.get(reply.authorEmail?.toLowerCase()) ?? {
+      name: reply.authorEmail?.split('@')[0] ?? null,
+      avatar: null,
+      role: 'user',
+    };
     return {
       id: reply.id,
       text: reply.text,
       time: reply.time,
       anonymous: false,
       authorName: author.name,
-      authorAvatar: reply.authorAvatar ?? author.avatar,
+      authorAvatar: includeAvatars ? author.avatar : null,
       authorIsCeo: !!(reply.authorEmail?.toLowerCase() === this.ceoEmail),
       isOwner: this.isSameOwner(userPayload, reply.authorEmail, reply.authorUid),
       edited: reply.edited,
     };
   }
 
-  private async decoratePost(post: any, userPayload: any) {
+  private decoratePostSync(
+    post: any,
+    userPayload: any,
+    authorCache: Map<string, { name: string | null; avatar: string | null; role: string }>,
+    includeAvatars: boolean = true,
+  ) {
     const anonymous = !!post.anonymous;
-    const replies = await Promise.all((post.replies || []).map((reply: any) => this.decorateReply(reply, userPayload)));
     const userEmail = String(userPayload?.email || '').toLowerCase();
     const reactionUsers: Record<string, string[]> = post.reactionUsers || {};
+    const replies = (post.replies || []).map((r: any) =>
+      this.decorateReplySync(r, userPayload, authorCache, includeAvatars),
+    );
 
     if (anonymous) {
       return {
@@ -114,15 +179,20 @@ export class SpacesService {
         edited: post.edited,
       };
     }
-
-    const author = await this.findPublicAuthor(post.authorEmail);
+    const author = authorCache.get(post.authorEmail?.toLowerCase()) ?? {
+      name: post.authorEmail?.split('@')[0] ?? null,
+      avatar: null,
+      role: 'user',
+    };
     return {
       id: post.id,
       text: post.text,
       time: post.time,
       anonymous: false,
       authorName: author.name,
-      authorAvatar: post.authorAvatar ?? author.avatar,
+      // Avatars are base64 data URIs (50-60KB each) — only include the
+      // cached 64px thumbnail, never the full base64, in list responses.
+      authorAvatar: includeAvatars ? author.avatar : (author.avatar ? author.avatar : null),
       authorIsCeo: !!(post.authorEmail?.toLowerCase() === this.ceoEmail),
       isOwner: this.isSameOwner(userPayload, post.authorEmail, post.authorUid),
       reactions: post.reactions || this.reactionCountsFromUsers(reactionUsers),
@@ -132,25 +202,43 @@ export class SpacesService {
     };
   }
 
+  /**
+   * Build an author cache for a single post/reply — used by mutation endpoints
+   * (createPost, updatePost, addReply, updateReply) that only need one author.
+   */
+  private async singleAuthorCache(
+    ...emails: (string | null | undefined)[]
+  ): Promise<Map<string, { name: string | null; avatar: string | null; role: string }>> {
+    return this.batchFetchAuthors(emails.filter((e): e is string => !!e));
+  }
+
   async getPosts(userPayload: any) {
     const firestore = this.firebaseService.firestore;
     let posts: any[] = [];
 
     if (firestore) {
       const snap = await firestore.collection('posts').get();
-      posts = snap.docs.map((doc) => ({
-        id: doc.id,
-        ...doc.data(),
-      }));
+      posts = snap.docs.map((doc) => ({ id: doc.id, ...doc.data() }));
     } else {
       const postsMap = this.firebaseService.getCollection('posts');
       posts = Array.from(postsMap.values());
     }
 
-    posts.sort(
-      (a: any, b: any) => new Date(b.time).getTime() - new Date(a.time).getTime(),
-    );
-    return Promise.all(posts.map((post) => this.decoratePost(post, userPayload)));
+    posts.sort((a: any, b: any) => new Date(b.time).getTime() - new Date(a.time).getTime());
+
+    // Collect all unique non-anonymous author emails across posts and replies,
+    // then fetch them all in a single Firestore getAll() call instead of one
+    // read per post/reply (N+1 elimination).
+    const authorEmails: string[] = [];
+    for (const post of posts) {
+      if (!post.anonymous && post.authorEmail) authorEmails.push(post.authorEmail);
+      for (const reply of post.replies || []) {
+        if (!reply.anonymous && reply.authorEmail) authorEmails.push(reply.authorEmail);
+      }
+    }
+    const authorCache = await this.batchFetchAuthors(authorEmails);
+
+    return posts.map((post) => this.decoratePostSync(post, userPayload, authorCache));
   }
 
   async createPost(userPayload: any, dto: CreatePostDto) {
@@ -184,7 +272,8 @@ export class SpacesService {
       postsMap.set(id, newPost);
     }
 
-    return this.decoratePost(newPost, userPayload);
+    const cache = await this.singleAuthorCache(isAnonymous ? null : email);
+    return this.decoratePostSync(newPost, userPayload, cache);
   }
 
   async updatePost(userPayload: any, id: string, dto: UpdatePostDto) {
@@ -205,7 +294,8 @@ export class SpacesService {
 
       const updates = { text: dto.text, edited: new Date().toISOString() };
       await docRef.update(updates);
-      return this.decoratePost({ ...post, ...updates }, userPayload);
+      const cache = await this.singleAuthorCache(post.authorEmail);
+      return this.decoratePostSync({ ...post, ...updates }, userPayload, cache);
     }
 
     const postsMap = this.firebaseService.getCollection('posts');
@@ -219,7 +309,8 @@ export class SpacesService {
     post.text = dto.text;
     post.edited = new Date().toISOString();
     postsMap.set(id, post);
-    return this.decoratePost(post, userPayload);
+    const cache2 = await this.singleAuthorCache(post.authorEmail);
+    return this.decoratePostSync(post, userPayload, cache2);
   }
 
   async deletePost(userPayload: any, id: string) {
@@ -378,7 +469,8 @@ export class SpacesService {
 
       const replies = [...(post.replies || []), newReply];
       await docRef.update({ replies });
-      return this.decorateReply(newReply, userPayload);
+      const cache = await this.singleAuthorCache(isAnonymous ? null : email);
+      return this.decorateReplySync(newReply, userPayload, cache);
     }
 
     const postsMap = this.firebaseService.getCollection('posts');
@@ -387,7 +479,8 @@ export class SpacesService {
 
     post.replies = [...(post.replies || []), newReply];
     postsMap.set(id, post);
-    return this.decorateReply(newReply, userPayload);
+    const cache2 = await this.singleAuthorCache(isAnonymous ? null : email);
+    return this.decorateReplySync(newReply, userPayload, cache2);
   }
 
   async getReplies(userPayload: any, id: string) {
@@ -405,7 +498,10 @@ export class SpacesService {
       replies = post.replies || [];
     }
 
-    return Promise.all(replies.map((reply) => this.decorateReply(reply, userPayload)));
+    // Batch-fetch all unique reply authors for this post
+    const replyEmails = replies.filter((r: any) => !r.anonymous && r.authorEmail).map((r: any) => r.authorEmail);
+    const cache = await this.batchFetchAuthors(replyEmails);
+    return replies.map((reply) => this.decorateReplySync(reply, userPayload, cache));
   }
 
   async updateReply(userPayload: any, postId: string, replyId: string, text: string) {
@@ -426,7 +522,8 @@ export class SpacesService {
       }
       replies[index] = { ...reply, text, edited: new Date().toISOString() };
       await docRef.update({ replies });
-      return this.decorateReply(replies[index], userPayload);
+      const cache = await this.singleAuthorCache(replies[index].authorEmail);
+      return this.decorateReplySync(replies[index], userPayload, cache);
     }
 
     const postsMap = this.firebaseService.getCollection('posts');
@@ -442,7 +539,8 @@ export class SpacesService {
     replies[index] = { ...reply, text, edited: new Date().toISOString() };
     post.replies = replies;
     postsMap.set(postId, post);
-    return this.decorateReply(replies[index], userPayload);
+    const cache2 = await this.singleAuthorCache(replies[index].authorEmail);
+    return this.decorateReplySync(replies[index], userPayload, cache2);
   }
 
   async deleteReply(userPayload: any, postId: string, replyId: string) {

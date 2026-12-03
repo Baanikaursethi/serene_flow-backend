@@ -2,7 +2,6 @@ import { NestFactory } from '@nestjs/core';
 import { ExpressAdapter } from '@nestjs/platform-express';
 import { AppModule } from './app.module';
 import { onRequest } from 'firebase-functions/v2/https';
-import { onSchedule } from 'firebase-functions/v2/scheduler';
 import { defineSecret } from 'firebase-functions/params';
 import express from 'express';
 import { ValidationPipe, Logger } from '@nestjs/common';
@@ -87,50 +86,6 @@ export const api = onRequest(
     return nestServer(req, res);
   },
 );
-
-// ============================================================
-// SCHEDULED CLEANUP — purge expired revoked tokens daily.
-// Runs at 03:00 UTC (low-traffic window). Each entry has
-// expiresAt = logout time + 25h, so tokens older than 48h are
-// always safe to delete.
-// ============================================================
-export const cleanupRevokedTokens = onSchedule(
-  {
-    region: 'us-central1',
-    schedule: '0 3 * * *',
-    timeoutSeconds: 120,
-    memory: '128MiB',
-  },
-  async (event) => {
-    const { getFirestore } = await import('firebase-admin/firestore');
-    const { initializeApp, getApps, cert } = await import('firebase-admin/app');
-
-    let db;
-    const apps = getApps();
-    if (apps.length > 0) {
-      db = getFirestore(apps[0]);
-    } else {
-      const app = initializeApp({
-        projectId: process.env.GOOGLE_PROJECT_ID || 'sereneflow-prod-bb1c6',
-      });
-      db = getFirestore(app);
-    }
-
-    const cutoff = new Date(Date.now() - 48 * 60 * 60 * 1000).toISOString();
-    const snap = await db
-      .collection('revokedTokens')
-      .where('expiresAt', '<', cutoff)
-      .get();
-
-    if (snap.size === 0) {
-      return;
-    }
-
-    const batch = db.batch();
-    for (const doc of snap.docs) {
-      batch.delete(doc.ref);
-    }
-    await batch.commit();
-    console.log(`[cleanupRevokedTokens] Deleted ${snap.size} expired entries.`);
-  },
-);
+// revokedTokens collection is cleaned automatically by the Firestore TTL
+// fieldOverride on the expiresAt field (deployed via firestore.indexes.json).
+// No scheduled function is needed.

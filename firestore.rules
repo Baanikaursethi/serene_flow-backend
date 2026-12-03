@@ -12,9 +12,6 @@ service cloud.firestore {
       return signedIn()
         && request.auth.token.email == "sereneflow27@gmail.com";
     }
-    function isOwnerByUid(uid) {
-      return signedIn() && request.auth.uid == uid;
-    }
     function isOwnerByEmail(email) {
       return signedIn() && request.auth.token.email == email;
     }

@@ -36,6 +36,11 @@ export class AuthService {
       smtpPass = smtpPass.replace(/\s+/g, '');
     }
 
+    const isProduction =
+      process.env.NODE_ENV === 'production' ||
+      process.env.APP_ENV === 'prod' ||
+      process.env.GCLOUD_PROJECT === 'sereneflow-prod-bb1c6';
+
     if (smtpPass) {
       try {
         const transporter = nodemailer.createTransport({
@@ -55,7 +60,14 @@ export class AuthService {
         this.logger.error(`Error sending email to ${to}: ${err.message}`);
         throw new Error(`Unable to send ${subject} email to ${to}`);
       }
+    } else if (isProduction) {
+      // In production, missing SMTP credentials must never silently succeed.
+      // A user who signed up but never received a verification email is stuck
+      // with an unusable account. Throw so the caller can surface the error.
+      this.logger.error('[SMTP] SMTP_PASS_LOCAL is not configured. Email delivery is not possible.');
+      throw new Error('Email delivery is not configured. Please contact support at sereneflow27@gmail.com.');
     } else {
+      // Local development only: log the mock and continue.
       this.logger.log(`[Email Mock - ${smtpUser}] To: ${to} | Subject: ${subject}`);
     }
   }
